@@ -1,4 +1,17 @@
-from neatsprint_task.api.router import TRANSITIONS
+from neatsprint_task.api.router import TRANSITIONS, if_match_version, item_etag
+from neatsprint_task.db.models import BacklogItem
+
+
+def test_etag_and_if_match_parsing() -> None:
+    item = BacklogItem(version=7)
+
+    assert item_etag(item) == '"7"'
+    assert if_match_version('"7"') == 7
+    assert if_match_version('W/"7"') == 7
+    assert if_match_version("7") == 7
+    assert if_match_version('"6"') == 6
+    assert if_match_version("garbage") is None
+    assert if_match_version(None) is None
 
 
 def test_transition_graph_is_sane() -> None:

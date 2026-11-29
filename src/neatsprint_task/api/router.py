@@ -11,6 +11,11 @@ from neatsprint_lib.auth import Principal, require_permission
 from neatsprint_lib.db import bind_tenant, get_session, get_tenant_session
 from neatsprint_lib.errors import ApiError
 from neatsprint_lib.events import enqueue
+from neatsprint_lib.idempotency import (
+    fingerprint_payload,
+    remember_response,
+    replay_if_seen,
+)
 from neatsprint_lib.ids import new_id
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -123,8 +128,27 @@ def item_payload(item: BacklogItem) -> dict[str, object]:    return {
         "rank": item.rank,
         "due_date": item.due_date.isoformat() if item.due_date else None,
         "reporter_id": str(item.reporter_id) if item.reporter_id else None,
+        "version": item.version,
         "completed_at": item.completed_at.isoformat() if item.completed_at else None,
     }
+
+
+def item_etag(item: BacklogItem) -> str:
+    """Strong validator for optimistic concurrency on a backlog item."""
+    return f'"{item.version}"'
+
+
+def if_match_version(value: str | None) -> int | None:
+    """Parse an If-Match header into a version number; ``None`` when unusable."""
+    if not value:
+        return None
+    token = value.strip()
+    if token.startswith("W/"):
+        token = token[2:].strip()
+    try:
+        return int(token.strip('"'))
+    except ValueError:
+        return None
 
 
 def sprint_payload(sprint: Sprint) -> dict[str, object]:
@@ -509,7 +533,12 @@ async def project_board(
 @router.post("/backlog", status_code=201, summary="Create a backlog item")
 async def create_item(
     payload: ItemCreate, principal: ItemCreatePerm, request: Request, session: SessionDep
-) -> JSONResponse:
+) -> Response:
+    replay = await replay_if_seen(
+        request, principal, fingerprint=fingerprint_payload(payload)
+    )
+    if replay is not None:
+        return replay
     project = await accessible_project(session, request, principal, payload.project_id)
     if project.status != "ACTIVE":
         raise ApiError(422, "project_archived", "Archived projects are read-only.")
@@ -577,7 +606,13 @@ async def create_item(
         assignee_id=item.assignee_id,
     )
     await session.commit()
-    return JSONResponse(envelope(request, item_payload(item)), status_code=201)
+    response = JSONResponse(
+        envelope(request, item_payload(item)),
+        status_code=201,
+        headers={"ETag": item_etag(item)},
+    )
+    await remember_response(request, response)
+    return response
 
 
 @router.get("/backlog/{item_id}", summary="Read an item")
@@ -585,7 +620,9 @@ async def read_item(
     item_id: UUID, principal: ItemView, request: Request, session: SessionDep
 ) -> JSONResponse:
     item = await accessible_item(session, request, principal, item_id)
-    return JSONResponse(envelope(request, item_payload(item)))
+    return JSONResponse(
+        envelope(request, item_payload(item)), headers={"ETag": item_etag(item)}
+    )
 
 
 @router.patch("/backlog/{item_id}", summary="Update an item")
@@ -595,8 +632,22 @@ async def update_item(
     principal: ItemEdit,
     request: Request,
     session: SessionDep,
-) -> JSONResponse:
+    if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+) -> Response:
+    replay = await replay_if_seen(
+        request, principal, fingerprint=fingerprint_payload(payload)
+    )
+    if replay is not None:
+        return replay
     item = await accessible_item(session, request, principal, item_id)
+    if if_match and if_match.strip() != "*":
+        if if_match_version(if_match) != item.version:
+            raise ApiError(
+                409,
+                "version_conflict",
+                "That item changed since you loaded it. Refresh and retry.",
+                headers={"ETag": item_etag(item)},
+            )
     data = payload.model_dump(exclude_unset=True)
     previous_assignee = item.assignee_id
     for field in ("title", "description", "priority", "estimate_points", "due_date", "sprint_id"):
@@ -622,6 +673,8 @@ async def update_item(
                 actor_id=principal.user_id,
                 assignee_id=data["assignee_id"],
             )
+    if data:
+        item.version = item.version + 1
     enqueue(
         session,
         event_type="item.updated",
@@ -640,7 +693,11 @@ async def update_item(
         },
     )
     await session.commit()
-    return JSONResponse(envelope(request, item_payload(item)))
+    response = JSONResponse(
+        envelope(request, item_payload(item)), headers={"ETag": item_etag(item)}
+    )
+    await remember_response(request, response)
+    return response
 
 
 @router.delete("/backlog/{item_id}", status_code=204, summary="Delete an item")
@@ -676,13 +733,16 @@ async def transition_item(
 ) -> JSONResponse:
     item = await accessible_item(session, request, principal, item_id)
     if payload.status == item.status:
-        return JSONResponse(envelope(request, item_payload(item)))
+        return JSONResponse(
+            envelope(request, item_payload(item)), headers={"ETag": item_etag(item)}
+        )
     if payload.status not in TRANSITIONS.get(item.status, set()):
         raise ApiError(
             422, "invalid_transition", f"Cannot move from {item.status} to {payload.status}."
         )
     before = item.status
     item.status = payload.status
+    item.version = item.version + 1
     item.completed_at = datetime.now(tz=UTC) if payload.status == "DONE" else None
     history(
         session,
@@ -705,7 +765,9 @@ async def transition_item(
         },
     )
     await session.commit()
-    return JSONResponse(envelope(request, item_payload(item)))
+    return JSONResponse(
+        envelope(request, item_payload(item)), headers={"ETag": item_etag(item)}
+    )
 
 
 @router.post("/backlog/{item_id}/assign", summary="Assign or unassign")
@@ -723,6 +785,7 @@ async def assign_item(
     previous_assignee = item.assignee_id
     before = str(previous_assignee) if previous_assignee else None
     item.assignee_id = payload.assignee_id
+    item.version = item.version + 1
     history(
         session,
         item=item,
@@ -739,7 +802,9 @@ async def assign_item(
             assignee_id=payload.assignee_id,
         )
     await session.commit()
-    return JSONResponse(envelope(request, item_payload(item)))
+    return JSONResponse(
+        envelope(request, item_payload(item)), headers={"ETag": item_etag(item)}
+    )
 
 
 @router.post("/backlog/{item_id}/rank", summary="Move an item in the backlog")
@@ -782,8 +847,11 @@ async def rank_item(
                 row.rank = (index + 1) * 1024
         low, high = 0, 1024 * (len(rows) + 1)
     item.rank = (low + high) // 2
+    item.version = item.version + 1
     await session.commit()
-    return JSONResponse(envelope(request, item_payload(item)))
+    return JSONResponse(
+        envelope(request, item_payload(item)), headers={"ETag": item_etag(item)}
+    )
 
 
 @router.get("/backlog/{item_id}/comments", summary="List comments")

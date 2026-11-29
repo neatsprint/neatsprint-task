@@ -124,6 +124,7 @@ class BacklogItem(Base, TenantMixin, TimestampMixin, SoftDeleteMixin):
     rank: Mapped[int] = mapped_column(Integer, nullable=False, default=1024)
     due_date: Mapped[date | None] = mapped_column(Date)
     reporter_id: Mapped[uuid.UUID | None] = mapped_column(PG_UUID(as_uuid=True))
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
