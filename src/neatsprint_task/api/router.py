@@ -1225,6 +1225,31 @@ async def internal_item(
     )
 
 
+@internal_router.get("/projects/{project_id}", summary="Internal project lookup")
+async def internal_project(
+    project_id: UUID,
+    tenant_id: UUID,
+    _: ServiceDep,
+    request: Request,
+    session: AdminSessionDep,
+) -> JSONResponse:
+    bind_tenant(session, tenant_id)
+    project = await session.get(Project, project_id)
+    if project is None or project.tenant_id != tenant_id:
+        raise ApiError(404, "not_found", "Project not found.")
+    return JSONResponse(
+        envelope(
+            request,
+            {
+                "id": str(project.id),
+                "key": project.key,
+                "name": project.name,
+                "status": project.status,
+            },
+        )
+    )
+
+
 @internal_router.get("/sprints/{sprint_id}", summary="Internal sprint lookup")
 async def internal_sprint(
     sprint_id: UUID,
