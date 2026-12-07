@@ -151,8 +151,18 @@ def if_match_version(value: str | None) -> int | None:
         return None
 
 
-def sprint_payload(sprint: Sprint) -> dict[str, object]:
-    return {
+ASSIGNED_STATUS_ORDER = {"IN_PROGRESS": 0, "TODO": 1, "IN_REVIEW": 2, "BLOCKED": 3, "DONE": 4}
+
+
+def order_assigned(items: list[BacklogItem], user_id: UUID) -> list[BacklogItem]:
+    """The caller's items, active work first; Python's sort keeps backlog rank inside a status."""
+    return sorted(
+        (item for item in items if item.assignee_id == user_id),
+        key=lambda item: ASSIGNED_STATUS_ORDER.get(item.status, 5),
+    )
+
+
+def sprint_payload(sprint: Sprint) -> dict[str, object]:    return {
         "id": str(sprint.id),
         "project_id": str(sprint.project_id),
         "name": sprint.name,
@@ -272,11 +282,7 @@ async def my_day(principal: ItemView, request: Request, session: SessionDep) -> 
         if item.sprint_id in by_sprint:
             by_sprint[item.sprint_id].append(item)
 
-    status_order = {"IN_PROGRESS": 0, "TODO": 1, "IN_REVIEW": 2, "BLOCKED": 3, "DONE": 4}
-    assigned = sorted(
-        (item for item in items if item.assignee_id == principal.user_id),
-        key=lambda item: status_order.get(item.status, 5),
-    )
+    assigned = order_assigned(items, principal.user_id)
     day_start = datetime.now(tz=UTC).replace(hour=0, minute=0, second=0, microsecond=0)
     completed_today = 0
     if project_ids:
