@@ -231,6 +231,88 @@ async def list_projects(
     return JSONResponse(envelope(request, [project_payload(project) for project in projects]))
 
 
+@router.get("/my-day", summary="Dashboard aggregate for the signed-in user")
+async def my_day(principal: ItemView, request: Request, session: SessionDep) -> JSONResponse:
+    """One call for the dashboard: projects, active sprints with their committed items,
+    the caller's assigned items and today's completions. UX-W-08. Rows stay tenant-scoped
+    and project access goes through the same helper as the projects list."""
+    projects = await accessible_projects(session, request, principal)
+    project_ids = [project.id for project in projects]
+    sprints: list[Sprint] = []
+    if project_ids:
+        sprints = list(
+            (
+                await session.execute(
+                    select(Sprint).where(
+                        Sprint.tenant_id == principal.tenant_id,
+                        Sprint.project_id.in_(project_ids),
+                        Sprint.state == "ACTIVE",
+                    )
+                )
+            ).scalars()
+        )
+    sprint_ids = [sprint.id for sprint in sprints]
+    items: list[BacklogItem] = []
+    if sprint_ids:
+        items = list(
+            (
+                await session.execute(
+                    select(BacklogItem)
+                    .where(
+                        BacklogItem.tenant_id == principal.tenant_id,
+                        BacklogItem.sprint_id.in_(sprint_ids),
+                        BacklogItem.deleted_at.is_(None),
+                    )
+                    .order_by(BacklogItem.rank)
+                )
+            ).scalars()
+        )
+    by_sprint: dict[UUID, list[BacklogItem]] = {sprint_id: [] for sprint_id in sprint_ids}
+    for item in items:
+        if item.sprint_id in by_sprint:
+            by_sprint[item.sprint_id].append(item)
+
+    status_order = {"IN_PROGRESS": 0, "TODO": 1, "IN_REVIEW": 2, "BLOCKED": 3, "DONE": 4}
+    assigned = sorted(
+        (item for item in items if item.assignee_id == principal.user_id),
+        key=lambda item: status_order.get(item.status, 5),
+    )
+    day_start = datetime.now(tz=UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    completed_today = 0
+    if project_ids:
+        completed_today = (
+            await session.execute(
+                select(func.count())
+                .select_from(BacklogItem)
+                .where(
+                    BacklogItem.tenant_id == principal.tenant_id,
+                    BacklogItem.project_id.in_(project_ids),
+                    BacklogItem.deleted_at.is_(None),
+                    BacklogItem.completed_at.is_not(None),
+                    BacklogItem.completed_at >= day_start,
+                )
+            )
+        ).scalar_one()
+
+    return JSONResponse(
+        envelope(
+            request,
+            {
+                "projects": [project_payload(project) for project in projects],
+                "sprints": [
+                    {
+                        **sprint_payload(sprint),
+                        "items": [item_payload(item) for item in by_sprint[sprint.id]],
+                    }
+                    for sprint in sprints
+                ],
+                "assigned_items": [item_payload(item) for item in assigned],
+                "completed_today": completed_today,
+            },
+        )
+    )
+
+
 @router.get("/search", summary="Search projects and backlog items")
 async def search(
     principal: ItemView,
@@ -622,6 +704,40 @@ async def read_item(
     item = await accessible_item(session, request, principal, item_id)
     return JSONResponse(
         envelope(request, item_payload(item)), headers={"ETag": item_etag(item)}
+    )
+
+
+@router.get("/backlog/{item_id}/history", summary="Item change history")
+async def item_history(
+    item_id: UUID, principal: ItemView, request: Request, session: SessionDep
+) -> JSONResponse:
+    item = await accessible_item(session, request, principal, item_id)
+    rows = (
+        await session.execute(
+            select(ItemHistory)
+            .where(
+                ItemHistory.tenant_id == principal.tenant_id,
+                ItemHistory.item_id == item.id,
+            )
+            .order_by(ItemHistory.created_at.desc())
+            .limit(100)
+        )
+    ).scalars()
+    return JSONResponse(
+        envelope(
+            request,
+            [
+                {
+                    "id": str(row.id),
+                    "actor_id": str(row.actor_id) if row.actor_id else None,
+                    "field": row.field,
+                    "from_value": row.from_value,
+                    "to_value": row.to_value,
+                    "created_at": row.created_at.isoformat(),
+                }
+                for row in rows
+            ],
+        )
     )
 
 
