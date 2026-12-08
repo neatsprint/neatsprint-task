@@ -15,6 +15,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     Numeric,
     String,
     Text,
@@ -211,3 +212,56 @@ class SavedView(Base, TenantMixin, TimestampMixin):
     name: Mapped[str] = mapped_column(String(80), nullable=False)
     view_type: Mapped[str] = mapped_column(String(16), nullable=False, default="BACKLOG")
     filters: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False, default=dict)
+
+class GithubRepository(Base, TenantMixin, TimestampMixin):
+    """A repository mapped to a project for webhook linking (P2-T12).
+
+    The webhook secret is sealed with AES-256-GCM and is only shown once when the mapping
+    is created. A repository belongs to one project in a tenant.
+    """
+
+    __tablename__ = "github_repositories"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "repository", name="uq_github_repositories_tenant_repo"
+        ),
+        Index("ix_github_repositories_project", "project_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), primary_key=True, default=new_id
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False
+    )
+    repository: Mapped[str] = mapped_column(String(200), nullable=False)
+    webhook_secret_ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    webhook_secret_nonce: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    auto_done_on_merge: Mapped[bool] = mapped_column(nullable=False, default=False)
+
+
+class ItemLink(Base, TenantMixin, TimestampMixin):
+    """A commit or pull request linked to a backlog item."""
+
+    __tablename__ = "item_links"
+    __table_args__ = (
+        UniqueConstraint(
+            "item_id", "kind", "external_id", name="uq_item_links_item_kind_external"
+        ),
+        Index("ix_item_links_item", "item_id", "created_at"),
+        CheckConstraint("kind IN ('COMMIT','PR')", name="kind"),
+        CheckConstraint("state IN ('COMMIT','OPEN','MERGED','CLOSED')", name="state"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), primary_key=True, default=new_id
+    )
+    item_id: Mapped[uuid.UUID] = mapped_column(
+        PG_UUID(as_uuid=True), ForeignKey("backlog_items.id", ondelete="CASCADE"), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    external_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    url: Mapped[str] = mapped_column(String(512), nullable=False)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    author: Mapped[str | None] = mapped_column(String(120))

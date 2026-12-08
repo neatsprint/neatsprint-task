@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 from typing import Literal
 from uuid import UUID
 
@@ -106,3 +106,34 @@ class SavedViewCreate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     view_type: str = Field(default="BACKLOG", pattern="^(BACKLOG|BOARD)$")
     filters: dict[str, object] = Field(default_factory=dict)
+
+class GithubLinkCreate(BaseModel):
+    repository: str = Field(min_length=3, max_length=200)
+    auto_done_on_merge: bool = False
+
+
+class GithubLinkUpdate(BaseModel):
+    auto_done_on_merge: bool | None = None
+
+
+class GithubLinkOut(BaseModel):
+    id: UUID
+    project_id: UUID
+    repository: str
+    auto_done_on_merge: bool
+    webhook_url: str
+    created_at: datetime
+    secret: str | None = None
+
+
+class ItemLinkOut(BaseModel):
+    id: UUID
+    item_id: UUID
+    kind: str
+    external_id: str
+    title: str
+    url: str
+    state: str
+    author: str | None
+    created_at: datetime
+    updated_at: datetime

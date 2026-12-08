@@ -21,5 +21,10 @@ class Settings(ServiceSettings):
     clamav_host: str | None = None
     clamav_port: int = 3310
 
+    # Seals GitHub webhook secrets at rest (P2-T12). 32 raw bytes or base64.
+    integration_encryption_key: str | None = None
+    # Public base used to show the copyable GitHub webhook URL.
+    public_api_base_url: str = "http://localhost:8000"
+
 
 settings = Settings()

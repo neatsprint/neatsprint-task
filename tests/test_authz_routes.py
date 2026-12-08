@@ -11,6 +11,8 @@ PUBLIC_PATHS = {
 
 def test_every_route_declares_authz() -> None:
     assert_authorised_routes(
-        app, public_paths=PUBLIC_PATHS, public_prefixes=("/internal/",)
+        app,
+        public_paths=PUBLIC_PATHS,
+        public_prefixes=("/internal/", "/api/v1/tasks/github/webhook/"),
     )
 

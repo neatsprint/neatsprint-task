@@ -17,6 +17,7 @@ from neatsprint_lib.errors import install_error_handlers
 from neatsprint_lib.events import run_relay
 from neatsprint_lib.logging import configure_logging
 
+from neatsprint_task.api.github import router as github_router
 from neatsprint_task.api.router import internal_router, router
 from neatsprint_task.services.event_consumer import run_consumer
 from neatsprint_task.settings import settings
@@ -126,6 +127,7 @@ async def ping() -> dict[str, str]:
 
 
 app.include_router(router, prefix="/api/v1")
+app.include_router(github_router, prefix="/api/v1")
 app.include_router(internal_router)
 
 
