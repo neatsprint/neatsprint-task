@@ -62,9 +62,20 @@ class CommentCreate(BaseModel):
     body: str = Field(min_length=1, max_length=20000)
 
 
+class CommentUpdate(BaseModel):
+    body: str = Field(min_length=1, max_length=20000)
+
+
 class SprintCreate(BaseModel):
     project_id: UUID
     name: str = Field(min_length=1, max_length=160)
+    goal: str | None = Field(default=None, max_length=2000)
+    start_date: date | None = None
+    end_date: date | None = None
+
+
+class SprintUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=160)
     goal: str | None = Field(default=None, max_length=2000)
     start_date: date | None = None
     end_date: date | None = None

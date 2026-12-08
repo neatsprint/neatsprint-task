@@ -25,6 +25,7 @@ from neatsprint_task.api.schemas import (
     AttachmentConfirm,
     AttachmentPresign,
     CommentCreate,
+    CommentUpdate,
     ItemCreate,
     ItemUpdate,
     ProjectCreate,
@@ -34,6 +35,7 @@ from neatsprint_task.api.schemas import (
     SavedViewCreate,
     SprintCreate,
     SprintItemsRequest,
+    SprintUpdate,
     TransitionRequest,
 )
 from neatsprint_task.db.models import (
@@ -184,6 +186,17 @@ def saved_view_payload(view: SavedView) -> dict[str, object]:
         "view_type": view.view_type,
         "filters": view.filters,
         "created_at": view.created_at.isoformat(),
+    }
+
+
+def comment_payload(comment: ItemComment) -> dict[str, object]:
+    return {
+        "id": str(comment.id),
+        "item_id": str(comment.item_id),
+        "author_id": str(comment.author_id),
+        "body": comment.body,
+        "created_at": comment.created_at.isoformat(),
+        "edited_at": comment.edited_at.isoformat() if comment.edited_at else None,
     }
 
 
@@ -989,18 +1002,7 @@ async def list_comments(
         )
     ).scalars()
     return JSONResponse(
-        envelope(
-            request,
-            [
-                {
-                    "id": str(row.id),
-                    "author_id": str(row.author_id),
-                    "body": row.body,
-                    "created_at": row.created_at.isoformat(),
-                }
-                for row in rows
-            ],
-        )
+        envelope(request, [comment_payload(row) for row in rows])
     )
 
 
@@ -1018,13 +1020,57 @@ async def add_comment(
         tenant_id=principal.tenant_id,
         item_id=item_id,
         author_id=principal.user_id,
-        body=payload.body,
+        body=payload.body.strip(),
     )
     session.add(comment)
     await session.commit()
-    return JSONResponse(
-        envelope(request, {"id": str(comment.id), "body": comment.body}), status_code=201
-    )
+    return JSONResponse(envelope(request, comment_payload(comment)), status_code=201)
+
+
+@router.patch("/comments/{comment_id}", summary="Edit a comment")
+async def edit_comment(
+    comment_id: UUID,
+    payload: CommentUpdate,
+    principal: ItemCommentPerm,
+    request: Request,
+    session: SessionDep,
+) -> JSONResponse:
+    comment = await session.get(ItemComment, comment_id)
+    if (
+        comment is None
+        or comment.tenant_id != principal.tenant_id
+        or comment.deleted_at is not None
+    ):
+        raise ApiError(404, "not_found", "Comment not found.")
+    await accessible_item(session, request, principal, comment.item_id)
+    if comment.author_id != principal.user_id and not principal.can("task:item:moderate"):
+        raise ApiError(403, "permission_denied", "You cannot edit that comment.")
+    comment.body = payload.body.strip()
+    comment.edited_at = datetime.now(tz=UTC)
+    await session.commit()
+    return JSONResponse(envelope(request, comment_payload(comment)))
+
+
+@router.delete("/comments/{comment_id}", status_code=204, summary="Delete a comment")
+async def delete_comment(
+    comment_id: UUID,
+    principal: ItemCommentPerm,
+    request: Request,
+    session: SessionDep,
+) -> Response:
+    comment = await session.get(ItemComment, comment_id)
+    if (
+        comment is None
+        or comment.tenant_id != principal.tenant_id
+        or comment.deleted_at is not None
+    ):
+        raise ApiError(404, "not_found", "Comment not found.")
+    await accessible_item(session, request, principal, comment.item_id)
+    if comment.author_id != principal.user_id and not principal.can("task:item:moderate"):
+        raise ApiError(403, "permission_denied", "You cannot delete that comment.")
+    comment.deleted_at = datetime.now(tz=UTC)
+    await session.commit()
+    return Response(status_code=204)
 
 
 @router.get("/sprints", summary="List sprints")
@@ -1060,6 +1106,30 @@ async def create_sprint(
     session.add(sprint)
     await session.commit()
     return JSONResponse(envelope(request, sprint_payload(sprint)), status_code=201)
+
+
+@router.patch("/sprints/{sprint_id}", summary="Update a sprint")
+async def update_sprint(
+    sprint_id: UUID,
+    payload: SprintUpdate,
+    principal: SprintManage,
+    request: Request,
+    session: SessionDep,
+) -> JSONResponse:
+    sprint = await accessible_sprint(session, request, principal, sprint_id)
+    fields = payload.model_dump(exclude_unset=True)
+    if fields.get("name") is None:
+        fields.pop("name", None)
+    elif "name" in fields:
+        fields["name"] = str(fields["name"]).strip()
+    start = fields.get("start_date", sprint.start_date)
+    end = fields.get("end_date", sprint.end_date)
+    if start is not None and end is not None and start > end:
+        raise ApiError(422, "validation_failed", "The start date must precede the end date.")
+    for key, value in fields.items():
+        setattr(sprint, key, value)
+    await session.commit()
+    return JSONResponse(envelope(request, sprint_payload(sprint)))
 
 
 @router.get("/sprints/{sprint_id}/items", summary="Items committed to a sprint")
