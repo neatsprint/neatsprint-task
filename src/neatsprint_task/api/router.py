@@ -221,7 +221,7 @@ def history(
     )
 
 
-def enqueue_assignment(
+async def enqueue_assignment(
     session: AsyncSession,
     *,
     item: BacklogItem,
@@ -231,6 +231,9 @@ def enqueue_assignment(
     """Emit ``item.assigned`` unless the change is empty or self-assignment."""
     if assignee_id is None or assignee_id == actor_id:
         return
+    project_name = (
+        await session.execute(select(Project.name).where(Project.id == item.project_id))
+    ).scalar_one_or_none()
     enqueue(
         session,
         event_type="item.assigned",
@@ -239,6 +242,7 @@ def enqueue_assignment(
         payload={
             "item_id": str(item.id),
             "project_id": str(item.project_id),
+            "project_name": project_name or "Project",
             "key": item.key,
             "title": item.title,
             "assignee_id": str(assignee_id),
@@ -700,7 +704,7 @@ async def create_item(
             "assignee_id": str(item.assignee_id) if item.assignee_id else None,
         },
     )
-    enqueue_assignment(
+    await enqueue_assignment(
         session,
         item=item,
         actor_id=principal.user_id,
@@ -802,7 +806,7 @@ async def update_item(
             after=str(data["assignee_id"]) if data["assignee_id"] else None,
         )
         if data["assignee_id"] != previous_assignee:
-            enqueue_assignment(
+            await enqueue_assignment(
                 session,
                 item=item,
                 actor_id=principal.user_id,
@@ -930,7 +934,7 @@ async def assign_item(
         after=str(payload.assignee_id) if payload.assignee_id else None,
     )
     if payload.assignee_id != previous_assignee:
-        enqueue_assignment(
+        await enqueue_assignment(
             session,
             item=item,
             actor_id=principal.user_id,
