@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Request
 from fastapi.responses import JSONResponse, Response
 from neatsprint_lib.auth import Principal, require_permission
 from neatsprint_lib.db import bind_tenant, get_session, get_tenant_session
@@ -54,6 +54,12 @@ from neatsprint_task.services.access import (
     accessible_project,
     accessible_projects,
     accessible_sprint,
+)
+from neatsprint_task.services.ai_index import (
+    index_comment,
+    index_item,
+    remove_comment,
+    remove_item,
 )
 from neatsprint_task.services.assignment import ensure_assignable
 from neatsprint_task.services.storage import (
@@ -637,7 +643,11 @@ async def project_board(
 
 @router.post("/backlog", status_code=201, summary="Create a backlog item")
 async def create_item(
-    payload: ItemCreate, principal: ItemCreatePerm, request: Request, session: SessionDep
+    payload: ItemCreate,
+    principal: ItemCreatePerm,
+    request: Request,
+    session: SessionDep,
+    background: BackgroundTasks,
 ) -> Response:
     replay = await replay_if_seen(
         request, principal, fingerprint=fingerprint_payload(payload)
@@ -711,6 +721,9 @@ async def create_item(
         assignee_id=item.assignee_id,
     )
     await session.commit()
+    background.add_task(
+        index_item, request.app.state.settings, tenant_id=principal.tenant_id, item=item
+    )
     response = JSONResponse(
         envelope(request, item_payload(item)),
         status_code=201,
@@ -771,6 +784,7 @@ async def update_item(
     principal: ItemEdit,
     request: Request,
     session: SessionDep,
+    background: BackgroundTasks,
     if_match: Annotated[str | None, Header(alias="If-Match")] = None,
 ) -> Response:
     replay = await replay_if_seen(
@@ -832,6 +846,9 @@ async def update_item(
         },
     )
     await session.commit()
+    background.add_task(
+        index_item, request.app.state.settings, tenant_id=principal.tenant_id, item=item
+    )
     response = JSONResponse(
         envelope(request, item_payload(item)), headers={"ETag": item_etag(item)}
     )
@@ -845,6 +862,7 @@ async def delete_item(
     principal: ItemDelete,
     request: Request,
     session: SessionDep,
+    background: BackgroundTasks,
 ) -> Response:
     item = await accessible_item(session, request, principal, item_id)
     item.deleted_at = datetime.now(tz=UTC)
@@ -859,6 +877,9 @@ async def delete_item(
         },
     )
     await session.commit()
+    background.add_task(
+        remove_item, request.app.state.settings, tenant_id=principal.tenant_id, item_id=item.id
+    )
     return Response(status_code=204)
 
 
@@ -1017,8 +1038,9 @@ async def add_comment(
     principal: ItemCommentPerm,
     request: Request,
     session: SessionDep,
+    background: BackgroundTasks,
 ) -> JSONResponse:
-    await accessible_item(session, request, principal, item_id)
+    item = await accessible_item(session, request, principal, item_id)
     comment = ItemComment(
         id=new_id(),
         tenant_id=principal.tenant_id,
@@ -1028,6 +1050,14 @@ async def add_comment(
     )
     session.add(comment)
     await session.commit()
+    background.add_task(
+        index_comment,
+        request.app.state.settings,
+        tenant_id=principal.tenant_id,
+        comment=comment,
+        item_key=item.key,
+        project_id=item.project_id,
+    )
     return JSONResponse(envelope(request, comment_payload(comment)), status_code=201)
 
 
@@ -1038,6 +1068,7 @@ async def edit_comment(
     principal: ItemCommentPerm,
     request: Request,
     session: SessionDep,
+    background: BackgroundTasks,
 ) -> JSONResponse:
     comment = await session.get(ItemComment, comment_id)
     if (
@@ -1046,12 +1077,20 @@ async def edit_comment(
         or comment.deleted_at is not None
     ):
         raise ApiError(404, "not_found", "Comment not found.")
-    await accessible_item(session, request, principal, comment.item_id)
+    item = await accessible_item(session, request, principal, comment.item_id)
     if comment.author_id != principal.user_id and not principal.can("task:item:moderate"):
         raise ApiError(403, "permission_denied", "You cannot edit that comment.")
     comment.body = payload.body.strip()
     comment.edited_at = datetime.now(tz=UTC)
     await session.commit()
+    background.add_task(
+        index_comment,
+        request.app.state.settings,
+        tenant_id=principal.tenant_id,
+        comment=comment,
+        item_key=item.key,
+        project_id=item.project_id,
+    )
     return JSONResponse(envelope(request, comment_payload(comment)))
 
 
@@ -1061,6 +1100,7 @@ async def delete_comment(
     principal: ItemCommentPerm,
     request: Request,
     session: SessionDep,
+    background: BackgroundTasks,
 ) -> Response:
     comment = await session.get(ItemComment, comment_id)
     if (
@@ -1074,6 +1114,12 @@ async def delete_comment(
         raise ApiError(403, "permission_denied", "You cannot delete that comment.")
     comment.deleted_at = datetime.now(tz=UTC)
     await session.commit()
+    background.add_task(
+        remove_comment,
+        request.app.state.settings,
+        tenant_id=principal.tenant_id,
+        comment_id=comment.id,
+    )
     return Response(status_code=204)
 
 

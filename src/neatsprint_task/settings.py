@@ -23,6 +23,11 @@ class Settings(ServiceSettings):
 
     # Seals GitHub webhook secrets at rest (P2-T12). 32 raw bytes or base64.
     integration_encryption_key: str | None = None
+    # AI retrieval index (P3-T08). Best effort: failures never fail the write.
+    ai_index_enabled: bool = True
+    ai_internal_url: str = "http://neatsprint-ai:8000"
+    ai_index_timeout_seconds: float = 3.0
+
     # Public base used to show the copyable GitHub webhook URL.
     public_api_base_url: str = "http://localhost:8000"
 
