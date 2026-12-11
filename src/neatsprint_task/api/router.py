@@ -1546,7 +1546,11 @@ async def internal_items(
                 {
                     "item_id": str(row.id),
                     "project_id": str(row.project_id),
+                    "key": row.key,
                     "title": row.title,
+                    "description": row.description,
+                    "type": row.type,
+                    "priority": row.priority,
                     "status": row.status,
                     "sprint_id": str(row.sprint_id) if row.sprint_id else None,
                     "assignee_id": str(row.assignee_id) if row.assignee_id else None,
