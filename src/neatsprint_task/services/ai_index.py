@@ -57,7 +57,9 @@ def item_document(item: Any) -> dict[str, Any]:
         "content": "\n".join(lines),
         "required_permission": ITEM_PERMISSION,
         "project_id": str(item.project_id),
-        "owner_id": str(item.assignee_id) if item.assignee_id else None,
+        # Visibility is the project permission, not the assignee: an item must stay searchable
+        # for every member of the project (owner-scoped documents are personal text only).
+        "owner_id": None,
     }
 
 
@@ -70,7 +72,7 @@ def comment_document(comment: Any, *, item_key: str, project_id: UUID) -> dict[s
         "content": (comment.body or "").strip() or "(empty comment)",
         "required_permission": ITEM_PERMISSION,
         "project_id": str(project_id),
-        "owner_id": str(comment.author_id) if comment.author_id else None,
+        "owner_id": None,
     }
 
 
