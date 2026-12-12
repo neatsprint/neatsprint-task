@@ -26,7 +26,11 @@ logger = logging.getLogger(__name__)
 
 ITEM_SOURCE = "task.item"
 COMMENT_SOURCE = "task.comment"
+PROJECT_SOURCE = "task.project"
+SPRINT_SOURCE = "task.sprint"
 ITEM_PERMISSION = "task:item:view"
+PROJECT_PERMISSION = "task:project:view"
+SPRINT_PERMISSION = "task:sprint:view"
 
 
 def item_document(item: Any) -> dict[str, Any]:
@@ -131,3 +135,60 @@ async def index_comment(
 
 async def remove_comment(settings: Settings, *, tenant_id: UUID, comment_id: UUID) -> None:
     await _remove(settings, COMMENT_SOURCE, comment_id, tenant_id)
+
+
+async def index_project(settings: Settings, *, tenant_id: UUID, project: Any) -> None:
+    await _push(settings, project_document(project), tenant_id)
+
+
+async def index_sprint(
+    settings: Settings, *, tenant_id: UUID, sprint: Any, project_key: str
+) -> None:
+    await _push(settings, sprint_document(sprint, project_key=project_key), tenant_id)
+
+
+def project_document(project: Any) -> dict[str, Any]:
+    """A project's own description, so the assistant can explain what a project is for."""
+    lines = [f"{project.key} · {project.name}", f"Status: {project.status}"]
+    if getattr(project, "start_date", None):
+        lines.append(f"Starts: {project.start_date}")
+    if getattr(project, "end_date", None):
+        lines.append(f"Ends: {project.end_date}")
+    description = (project.description or "").strip()
+    lines.append("")
+    lines.append(description if description else "(no description)")
+    return {
+        "source": PROJECT_SOURCE,
+        "source_id": str(project.id),
+        "title": f"Project {project.key} {project.name}",
+        "content": "\n".join(lines),
+        "required_permission": PROJECT_PERMISSION,
+        "project_id": str(project.id),
+        "owner_id": None,
+    }
+
+
+def sprint_document(sprint: Any, *, project_key: str) -> dict[str, Any]:
+    """A sprint's goal, dates and committed scope."""
+    lines = [
+        f"{project_key} · {sprint.name}",
+        f"State: {sprint.state}",
+    ]
+    if getattr(sprint, "start_date", None):
+        lines.append(f"Starts: {sprint.start_date}")
+    if getattr(sprint, "end_date", None):
+        lines.append(f"Ends: {sprint.end_date}")
+    if getattr(sprint, "committed_points", None) is not None:
+        lines.append(f"Committed: {sprint.committed_points} points")
+    goal = (sprint.goal or "").strip()
+    lines.append("")
+    lines.append(goal if goal else "(no goal recorded)")
+    return {
+        "source": SPRINT_SOURCE,
+        "source_id": str(sprint.id),
+        "title": f"Sprint {sprint.name} ({project_key})",
+        "content": "\n".join(lines),
+        "required_permission": SPRINT_PERMISSION,
+        "project_id": str(sprint.project_id),
+        "owner_id": None,
+    }

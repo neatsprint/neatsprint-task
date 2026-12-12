@@ -58,6 +58,8 @@ from neatsprint_task.services.access import (
 from neatsprint_task.services.ai_index import (
     index_comment,
     index_item,
+    index_project,
+    index_sprint,
     remove_comment,
     remove_item,
 )
@@ -388,7 +390,11 @@ async def search(
 
 @router.post("/projects", status_code=201, summary="Create a project")
 async def create_project(
-    payload: ProjectCreate, principal: ProjectCreatePerm, request: Request, session: SessionDep
+    payload: ProjectCreate,
+    principal: ProjectCreatePerm,
+    request: Request,
+    session: SessionDep,
+    background: BackgroundTasks,
 ) -> JSONResponse:
     existing = (
         await session.execute(
@@ -418,6 +424,9 @@ async def create_project(
         payload={"project_id": str(project.id), "key": project.key, "name": project.name},
     )
     await session.commit()
+    background.add_task(
+        index_project, request.app.state.settings, tenant_id=principal.tenant_id, project=project
+    )
     return JSONResponse(envelope(request, project_payload(project)), status_code=201)
 
 
@@ -436,6 +445,7 @@ async def update_project(
     principal: ProjectEdit,
     request: Request,
     session: SessionDep,
+    background: BackgroundTasks,
 ) -> JSONResponse:
     project = await accessible_project(session, request, principal, project_id)
     if payload.name is not None:
@@ -447,6 +457,9 @@ async def update_project(
     if payload.end_date is not None:
         project.end_date = payload.end_date
     await session.commit()
+    background.add_task(
+        index_project, request.app.state.settings, tenant_id=principal.tenant_id, project=project
+    )
     return JSONResponse(envelope(request, project_payload(project)))
 
 
@@ -582,10 +595,14 @@ async def archive_project(
     principal: ProjectArchive,
     request: Request,
     session: SessionDep,
+    background: BackgroundTasks,
 ) -> JSONResponse:
     project = await accessible_project(session, request, principal, project_id)
     project.status = "ARCHIVED"
     await session.commit()
+    background.add_task(
+        index_project, request.app.state.settings, tenant_id=principal.tenant_id, project=project
+    )
     return JSONResponse(envelope(request, project_payload(project)))
 
 
@@ -1139,11 +1156,23 @@ async def list_sprints(
     return JSONResponse(envelope(request, [sprint_payload(sprint) for sprint in rows]))
 
 
+async def project_key_of(session: AsyncSession, project_id: UUID) -> str:
+    """Project key for a document title; falls back to the id when the row is gone."""
+    key = (
+        await session.execute(select(Project.key).where(Project.id == project_id))
+    ).scalar_one_or_none()
+    return str(key or project_id)
+
+
 @router.post("/sprints", status_code=201, summary="Create a sprint")
 async def create_sprint(
-    payload: SprintCreate, principal: SprintManage, request: Request, session: SessionDep
+    payload: SprintCreate,
+    principal: SprintManage,
+    request: Request,
+    session: SessionDep,
+    background: BackgroundTasks,
 ) -> JSONResponse:
-    await accessible_project(session, request, principal, payload.project_id)
+    project = await accessible_project(session, request, principal, payload.project_id)
     sprint = Sprint(
         id=new_id(),
         tenant_id=principal.tenant_id,
@@ -1155,6 +1184,13 @@ async def create_sprint(
     )
     session.add(sprint)
     await session.commit()
+    background.add_task(
+        index_sprint,
+        request.app.state.settings,
+        tenant_id=principal.tenant_id,
+        sprint=sprint,
+        project_key=project.key,
+    )
     return JSONResponse(envelope(request, sprint_payload(sprint)), status_code=201)
 
 
@@ -1165,6 +1201,7 @@ async def update_sprint(
     principal: SprintManage,
     request: Request,
     session: SessionDep,
+    background: BackgroundTasks,
 ) -> JSONResponse:
     sprint = await accessible_sprint(session, request, principal, sprint_id)
     fields = payload.model_dump(exclude_unset=True)
@@ -1179,6 +1216,13 @@ async def update_sprint(
     for key, value in fields.items():
         setattr(sprint, key, value)
     await session.commit()
+    background.add_task(
+        index_sprint,
+        request.app.state.settings,
+        tenant_id=principal.tenant_id,
+        sprint=sprint,
+        project_key=await project_key_of(session, sprint.project_id),
+    )
     return JSONResponse(envelope(request, sprint_payload(sprint)))
 
 
@@ -1203,7 +1247,11 @@ async def sprint_items(
 
 @router.post("/sprints/{sprint_id}/start", summary="Start a sprint")
 async def start_sprint(
-    sprint_id: UUID, principal: SprintManage, request: Request, session: SessionDep
+    sprint_id: UUID,
+    principal: SprintManage,
+    request: Request,
+    session: SessionDep,
+    background: BackgroundTasks,
 ) -> JSONResponse:
     sprint = await accessible_sprint(session, request, principal, sprint_id)
     active = (
@@ -1233,12 +1281,23 @@ async def start_sprint(
         payload={"sprint_id": str(sprint.id), "project_id": str(sprint.project_id)},
     )
     await session.commit()
+    background.add_task(
+        index_sprint,
+        request.app.state.settings,
+        tenant_id=principal.tenant_id,
+        sprint=sprint,
+        project_key=await project_key_of(session, sprint.project_id),
+    )
     return JSONResponse(envelope(request, sprint_payload(sprint)))
 
 
 @router.post("/sprints/{sprint_id}/complete", summary="Complete a sprint")
 async def complete_sprint(
-    sprint_id: UUID, principal: SprintManage, request: Request, session: SessionDep
+    sprint_id: UUID,
+    principal: SprintManage,
+    request: Request,
+    session: SessionDep,
+    background: BackgroundTasks,
 ) -> JSONResponse:
     sprint = await accessible_sprint(session, request, principal, sprint_id)
     sprint.state = "COMPLETED"
@@ -1258,6 +1317,13 @@ async def complete_sprint(
         payload={"sprint_id": str(sprint.id), "carried_over": carried},
     )
     await session.commit()
+    background.add_task(
+        index_sprint,
+        request.app.state.settings,
+        tenant_id=principal.tenant_id,
+        sprint=sprint,
+        project_key=await project_key_of(session, sprint.project_id),
+    )
     return JSONResponse(
         envelope(request, {**sprint_payload(sprint), "carried_over": carried})
     )
@@ -1270,6 +1336,7 @@ async def add_sprint_items(
     principal: SprintManage,
     request: Request,
     session: SessionDep,
+    background: BackgroundTasks,
 ) -> JSONResponse:
     sprint = await accessible_sprint(session, request, principal, sprint_id)
     updated = (
@@ -1284,6 +1351,13 @@ async def add_sprint_items(
         )
     ).rowcount  # type: ignore[attr-defined]
     await session.commit()
+    background.add_task(
+        index_sprint,
+        request.app.state.settings,
+        tenant_id=principal.tenant_id,
+        sprint=sprint,
+        project_key=await project_key_of(session, sprint.project_id),
+    )
     return JSONResponse(envelope(request, {"updated": updated}))
 
 
@@ -1513,6 +1587,89 @@ async def internal_sprint(
                 "name": sprint.name,
                 "state": sprint.state,
             },
+        )
+    )
+
+
+@internal_router.get("/projects", summary="Internal paginated project facts")
+async def internal_projects(
+    tenant_id: UUID,
+    _: ServiceDep,
+    request: Request,
+    session: AdminSessionDep,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> JSONResponse:
+    bind_tenant(session, tenant_id)
+    rows = (
+        await session.execute(
+            select(Project)
+            .where(Project.tenant_id == tenant_id)
+            .order_by(Project.created_at, Project.id)
+            .offset(offset)
+            .limit(limit)
+        )
+    ).scalars()
+    return JSONResponse(
+        envelope(
+            request,
+            [
+                {
+                    "project_id": str(row.id),
+                    "key": row.key,
+                    "name": row.name,
+                    "description": row.description,
+                    "status": row.status,
+                    "start_date": row.start_date.isoformat() if row.start_date else None,
+                    "end_date": row.end_date.isoformat() if row.end_date else None,
+                }
+                for row in rows
+            ],
+        )
+    )
+
+
+@internal_router.get("/sprints", summary="Internal paginated sprint facts")
+async def internal_sprints(
+    tenant_id: UUID,
+    _: ServiceDep,
+    request: Request,
+    session: AdminSessionDep,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> JSONResponse:
+    bind_tenant(session, tenant_id)
+    rows = (
+        await session.execute(
+            select(Sprint, Project.key)
+            .join(Project, Project.id == Sprint.project_id)
+            .where(Sprint.tenant_id == tenant_id, Project.tenant_id == tenant_id)
+            .order_by(Sprint.created_at, Sprint.id)
+            .offset(offset)
+            .limit(limit)
+        )
+    ).all()
+    return JSONResponse(
+        envelope(
+            request,
+            [
+                {
+                    "sprint_id": str(row[0].id),
+                    "project_id": str(row[0].project_id),
+                    "project_key": row[1],
+                    "name": row[0].name,
+                    "goal": row[0].goal,
+                    "state": row[0].state,
+                    "start_date": row[0].start_date.isoformat() if row[0].start_date else None,
+                    "end_date": row[0].end_date.isoformat() if row[0].end_date else None,
+                    "committed_points": (
+                        float(row[0].committed_points)
+                        if row[0].committed_points is not None
+                        else None
+                    ),
+                }
+                for row in rows
+            ],
         )
     )
 

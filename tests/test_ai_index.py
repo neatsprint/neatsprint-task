@@ -14,8 +14,14 @@ from neatsprint_task.services.ai_index import (
     COMMENT_SOURCE,
     ITEM_PERMISSION,
     ITEM_SOURCE,
+    PROJECT_PERMISSION,
+    PROJECT_SOURCE,
+    SPRINT_PERMISSION,
+    SPRINT_SOURCE,
     comment_document,
     item_document,
+    project_document,
+    sprint_document,
 )
 
 
@@ -78,3 +84,71 @@ def test_an_empty_comment_still_produces_a_valid_document() -> None:
 def test_documents_never_carry_a_deleted_flag_or_timestamp() -> None:
     document = item_document(_item(deleted_at=datetime.now(tz=UTC)))
     assert "deleted_at" not in document
+
+
+def test_project_document_explains_the_project() -> None:
+    project = SimpleNamespace(
+        id=uuid4(),
+        key="FLOWX",
+        name="FlowX",
+        description="Inventory automation for warehouse teams.",
+        status="ACTIVE",
+        start_date=date(2026, 1, 5),
+        end_date=None,
+    )
+    document = project_document(project)
+    assert document["source"] == PROJECT_SOURCE
+    assert document["required_permission"] == PROJECT_PERMISSION
+    assert document["title"] == "Project FLOWX FlowX"
+    assert "Status: ACTIVE" in document["content"]
+    assert "Starts: 2026-01-05" in document["content"]
+    assert "Inventory automation" in document["content"]
+    assert "Ends:" not in document["content"]
+
+
+def test_project_without_a_description_says_so() -> None:
+    project = SimpleNamespace(
+        id=uuid4(),
+        key="PLANX",
+        name="PlanX",
+        description=None,
+        status="ARCHIVED",
+        start_date=None,
+        end_date=None,
+    )
+    document = project_document(project)
+    assert "(no description)" in document["content"]
+
+
+def test_sprint_document_names_its_project_and_goal() -> None:
+    sprint = SimpleNamespace(
+        id=uuid4(),
+        project_id=uuid4(),
+        name="Sprint 14",
+        goal="Ship device-bound sessions",
+        state="ACTIVE",
+        start_date=date(2026, 12, 1),
+        end_date=date(2026, 12, 14),
+        committed_points=23,
+    )
+    document = sprint_document(sprint, project_key="AUTH")
+    assert document["source"] == SPRINT_SOURCE
+    assert document["required_permission"] == SPRINT_PERMISSION
+    assert document["title"] == "Sprint Sprint 14 (AUTH)"
+    assert "State: ACTIVE" in document["content"]
+    assert "Committed: 23 points" in document["content"]
+    assert "Ship device-bound sessions" in document["content"]
+
+
+def test_sprint_without_a_goal_is_honest() -> None:
+    sprint = SimpleNamespace(
+        id=uuid4(),
+        project_id=uuid4(),
+        name="Sprint 15",
+        goal=None,
+        state="PLANNED",
+        start_date=None,
+        end_date=None,
+        committed_points=None,
+    )
+    assert "(no goal recorded)" in sprint_document(sprint, project_key="AUTH")["content"]
