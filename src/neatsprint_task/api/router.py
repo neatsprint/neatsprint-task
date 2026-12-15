@@ -1156,12 +1156,16 @@ async def list_sprints(
     return JSONResponse(envelope(request, [sprint_payload(sprint) for sprint in rows]))
 
 
-async def project_key_of(session: AsyncSession, project_id: UUID) -> str:
-    """Project key for a document title; falls back to the id when the row is gone."""
-    key = (
-        await session.execute(select(Project.key).where(Project.id == project_id))
-    ).scalar_one_or_none()
-    return str(key or project_id)
+async def project_identity_of(session: AsyncSession, project_id: UUID) -> tuple[str, str]:
+    """Project key and name for document text; falls back to the id when the row is gone."""
+    row = (
+        await session.execute(
+            select(Project.key, Project.name).where(Project.id == project_id)
+        )
+    ).first()
+    if row is None:
+        return str(project_id), ""
+    return str(row[0]), str(row[1])
 
 
 @router.post("/sprints", status_code=201, summary="Create a sprint")
@@ -1190,6 +1194,7 @@ async def create_sprint(
         tenant_id=principal.tenant_id,
         sprint=sprint,
         project_key=project.key,
+        project_name=project.name,
     )
     return JSONResponse(envelope(request, sprint_payload(sprint)), status_code=201)
 
@@ -1216,12 +1221,14 @@ async def update_sprint(
     for key, value in fields.items():
         setattr(sprint, key, value)
     await session.commit()
+    project_key, project_name = await project_identity_of(session, sprint.project_id)
     background.add_task(
         index_sprint,
         request.app.state.settings,
         tenant_id=principal.tenant_id,
         sprint=sprint,
-        project_key=await project_key_of(session, sprint.project_id),
+        project_key=project_key,
+        project_name=project_name,
     )
     return JSONResponse(envelope(request, sprint_payload(sprint)))
 
@@ -1281,12 +1288,14 @@ async def start_sprint(
         payload={"sprint_id": str(sprint.id), "project_id": str(sprint.project_id)},
     )
     await session.commit()
+    project_key, project_name = await project_identity_of(session, sprint.project_id)
     background.add_task(
         index_sprint,
         request.app.state.settings,
         tenant_id=principal.tenant_id,
         sprint=sprint,
-        project_key=await project_key_of(session, sprint.project_id),
+        project_key=project_key,
+        project_name=project_name,
     )
     return JSONResponse(envelope(request, sprint_payload(sprint)))
 
@@ -1317,12 +1326,14 @@ async def complete_sprint(
         payload={"sprint_id": str(sprint.id), "carried_over": carried},
     )
     await session.commit()
+    project_key, project_name = await project_identity_of(session, sprint.project_id)
     background.add_task(
         index_sprint,
         request.app.state.settings,
         tenant_id=principal.tenant_id,
         sprint=sprint,
-        project_key=await project_key_of(session, sprint.project_id),
+        project_key=project_key,
+        project_name=project_name,
     )
     return JSONResponse(
         envelope(request, {**sprint_payload(sprint), "carried_over": carried})
@@ -1351,12 +1362,14 @@ async def add_sprint_items(
         )
     ).rowcount  # type: ignore[attr-defined]
     await session.commit()
+    project_key, project_name = await project_identity_of(session, sprint.project_id)
     background.add_task(
         index_sprint,
         request.app.state.settings,
         tenant_id=principal.tenant_id,
         sprint=sprint,
-        project_key=await project_key_of(session, sprint.project_id),
+        project_key=project_key,
+        project_name=project_name,
     )
     return JSONResponse(envelope(request, {"updated": updated}))
 
@@ -1724,4 +1737,56 @@ async def internal_items(
                 for row in rows
             ],
         )
+    )
+
+
+@internal_router.post("/ai/reindex", summary="Rebuild project and sprint AI documents")
+async def reindex_ai(
+    tenant_id: UUID,
+    _: ServiceDep,
+    request: Request,
+    session: AdminSessionDep,
+) -> JSONResponse:
+    """Re-push every project and sprint after an AI document format change.
+
+    The assistant indexes declarations on write; a deployment that changes what a sprint document
+    contains needs this one-shot backfill. Content hashes make unchanged projects a no-op.
+    """
+    bind_tenant(session, tenant_id)
+    projects = list(
+        (
+            await session.execute(
+                select(Project)
+                .where(Project.tenant_id == tenant_id)
+                .order_by(Project.created_at, Project.id)
+            )
+        ).scalars()
+    )
+    by_id = {project.id: project for project in projects}
+    for project in projects:
+        await index_project(
+            request.app.state.settings, tenant_id=tenant_id, project=project
+        )
+    sprints = list(
+        (
+            await session.execute(
+                select(Sprint)
+                .where(Sprint.tenant_id == tenant_id)
+                .order_by(Sprint.created_at, Sprint.id)
+            )
+        ).scalars()
+    )
+    for sprint in sprints:
+        owner_project = by_id.get(sprint.project_id)
+        await index_sprint(
+            request.app.state.settings,
+            tenant_id=tenant_id,
+            sprint=sprint,
+            project_key=(
+                owner_project.key if owner_project is not None else str(sprint.project_id)
+            ),
+            project_name=owner_project.name if owner_project is not None else "",
+        )
+    return JSONResponse(
+        envelope(request, {"projects": len(projects), "sprints": len(sprints)})
     )

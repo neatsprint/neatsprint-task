@@ -131,13 +131,19 @@ def test_sprint_document_names_its_project_and_goal() -> None:
         end_date=date(2026, 12, 14),
         committed_points=23,
     )
-    document = sprint_document(sprint, project_key="AUTH")
+    document = sprint_document(
+        sprint, project_key="AUTH", project_name="Authentication"
+    )
     assert document["source"] == SPRINT_SOURCE
     assert document["required_permission"] == SPRINT_PERMISSION
-    assert document["title"] == "Sprint Sprint 14 (AUTH)"
+    assert document["title"] == "Sprint Sprint 14 (AUTH · Authentication)"
+    assert "Project: AUTH · Authentication" in document["content"]
     assert "State: ACTIVE" in document["content"]
     assert "Committed: 23 points" in document["content"]
     assert "Ship device-bound sessions" in document["content"]
+    assert (
+        sprint_document(sprint, project_key="AUTH")["title"] == "Sprint Sprint 14 (AUTH)"
+    )
 
 
 def test_sprint_without_a_goal_is_honest() -> None:

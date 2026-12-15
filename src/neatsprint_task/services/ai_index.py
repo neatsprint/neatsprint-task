@@ -144,9 +144,18 @@ async def index_project(settings: Settings, *, tenant_id: UUID, project: Any) ->
 
 
 async def index_sprint(
-    settings: Settings, *, tenant_id: UUID, sprint: Any, project_key: str
+    settings: Settings,
+    *,
+    tenant_id: UUID,
+    sprint: Any,
+    project_key: str,
+    project_name: str = "",
 ) -> None:
-    await _push(settings, sprint_document(sprint, project_key=project_key), tenant_id)
+    await _push(
+        settings,
+        sprint_document(sprint, project_key=project_key, project_name=project_name),
+        tenant_id,
+    )
 
 
 def project_document(project: Any) -> dict[str, Any]:
@@ -170,12 +179,20 @@ def project_document(project: Any) -> dict[str, Any]:
     }
 
 
-def sprint_document(sprint: Any, *, project_key: str) -> dict[str, Any]:
-    """A sprint's goal, dates and committed scope."""
-    lines = [
-        f"{project_key} · {sprint.name}",
-        f"State: {sprint.state}",
-    ]
+def sprint_document(
+    sprint: Any, *, project_key: str, project_name: str = ""
+) -> dict[str, Any]:
+    """A sprint's goal, dates and committed scope.
+
+    The project name is part of the text on purpose: retrieval is lexical for the stub embedder,
+    and "the sprint in <project>" must match a document that actually names <project>.
+    """
+    title = f"Sprint {sprint.name} ({project_key})"
+    lines = [f"{project_key} · {sprint.name}"]
+    if project_name.strip():
+        lines.append(f"Project: {project_key} · {project_name.strip()}")
+        title = f"Sprint {sprint.name} ({project_key} · {project_name.strip()})"
+    lines.extend([f"State: {sprint.state}"])
     if getattr(sprint, "start_date", None):
         lines.append(f"Starts: {sprint.start_date}")
     if getattr(sprint, "end_date", None):
@@ -188,7 +205,7 @@ def sprint_document(sprint: Any, *, project_key: str) -> dict[str, Any]:
     return {
         "source": SPRINT_SOURCE,
         "source_id": str(sprint.id),
-        "title": f"Sprint {sprint.name} ({project_key})",
+        "title": title,
         "content": "\n".join(lines),
         "required_permission": SPRINT_PERMISSION,
         "project_id": str(sprint.project_id),
