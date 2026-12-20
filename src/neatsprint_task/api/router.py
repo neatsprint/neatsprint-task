@@ -344,6 +344,89 @@ async def my_day(principal: ItemView, request: Request, session: SessionDep) -> 
     )
 
 
+def _sync_since(value: datetime | None) -> datetime | None:
+    """Normalise the desktop delta cursor to UTC (naive timestamps mean UTC)."""
+
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+@router.get("/sync", summary="Task delta for the desktop cache")
+async def sync_delta(
+    principal: ItemView,
+    request: Request,
+    session: SessionDep,
+    since: datetime | None = Query(default=None),
+) -> JSONResponse:
+    """Return accessible projects, sprints and items changed since ``since``.
+
+    Without ``since`` this is a full snapshot of non-deleted items; with ``since`` it is a
+    delta of rows whose ``updated_at`` (or ``deleted_at`` for soft-deleted items) is later
+    than the cursor. Deleted item ids are listed separately so clients can evict them.
+    """
+    cursor = _sync_since(since)
+    projects = await accessible_projects(session, request, principal)
+    project_ids = [project.id for project in projects]
+    if cursor is not None:
+        changed_projects = [
+            project for project in projects if project.updated_at > cursor
+        ]
+    else:
+        changed_projects = projects
+
+    sprints: list[Sprint] = []
+    items: list[BacklogItem] = []
+    deleted_ids: list[str] = []
+    if project_ids:
+        sprint_query = select(Sprint).where(
+            Sprint.tenant_id == principal.tenant_id,
+            Sprint.project_id.in_(project_ids),
+        )
+        item_query = select(BacklogItem).where(
+            BacklogItem.tenant_id == principal.tenant_id,
+            BacklogItem.project_id.in_(project_ids),
+        )
+        if cursor is not None:
+            sprint_query = sprint_query.where(Sprint.updated_at > cursor)
+            item_query = item_query.where(
+                or_(
+                    BacklogItem.updated_at > cursor,
+                    BacklogItem.deleted_at > cursor,
+                )
+            )
+        else:
+            item_query = item_query.where(BacklogItem.deleted_at.is_(None))
+        sprints = list(
+            (await session.execute(sprint_query.order_by(Sprint.updated_at))).scalars()
+        )
+        rows = list(
+            (await session.execute(item_query.order_by(BacklogItem.updated_at))).scalars()
+        )
+        for row in rows:
+            if row.deleted_at is not None:
+                deleted_ids.append(str(row.id))
+            else:
+                items.append(row)
+
+    now = datetime.now(tz=UTC)
+    return JSONResponse(
+        envelope(
+            request,
+            {
+                "since": cursor.isoformat() if cursor is not None else None,
+                "server_time": now.isoformat(),
+                "projects": [project_payload(project) for project in changed_projects],
+                "sprints": [sprint_payload(sprint) for sprint in sprints],
+                "items": [item_payload(item) for item in items],
+                "deleted_item_ids": deleted_ids,
+            },
+        )
+    )
+
+
 @router.get("/search", summary="Search projects and backlog items")
 async def search(
     principal: ItemView,
